@@ -78,11 +78,9 @@ jobs:
           mkdir -p dist/buun-t4
           cp -a src/build/bin/llama-server src/build/bin/llama-bench dist/buun-t4/
           cp -a src/build/bin/lib*.so* dist/buun-t4/ || true
-          # Bundle matching CUDA 12.8 runtime & cuBLAS shared libraries so Colab runs regardless of system CUDA version
           cp -a /usr/local/cuda-12.8/lib64/libcudart.so.12* dist/buun-t4/
           cp -a /usr/local/cuda-12.8/lib64/libcublas.so.12* dist/buun-t4/
           cp -a /usr/local/cuda-12.8/lib64/libcublasLt.so.12* dist/buun-t4/
-          # Ensure $ORIGIN rpath on binaries and bundled ggml/llama libs
           for f in dist/buun-t4/llama-server dist/buun-t4/llama-bench dist/buun-t4/libggml*.so* dist/buun-t4/libllama*.so*; do
             [ -f "$f" ] && [ ! -L "$f" ] && patchelf --set-rpath '$ORIGIN' "$f" || true
           done
@@ -92,13 +90,22 @@ jobs:
           tar -C dist -czf buun-llama-cpp-colab-t4-sm75.tar.gz buun-t4
           ls -lh buun-llama-cpp-colab-t4-sm75.tar.gz
 
+      - name: Upload workflow artifact (backup)
+        uses: actions/upload-artifact@v4
+        with:
+          name: buun-llama-cpp-colab-t4-sm75
+          path: buun-llama-cpp-colab-t4-sm75.tar.gz
+          retention-days: 30
+
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="t4-sm75-${UPSTREAM_SHA}"
+          REPO="${{ github.repository }}"
           gh release create "$TAG" buun-llama-cpp-colab-t4-sm75.tar.gz \
+            -R "$REPO" \
             --title "buun-llama-cpp Colab T4 sm_75 (${UPSTREAM_SHA})" \
             --notes "Prebuilt spiritbuun/buun-llama-cpp (${UPSTREAM_SHA}) for Google Colab T4 (sm_75, Ubuntu 24.04, CUDA 12.8 bundled)." \
             --latest \
-            || gh release upload "$TAG" buun-llama-cpp-colab-t4-sm75.tar.gz --clobber
+            || gh release upload "$TAG" buun-llama-cpp-colab-t4-sm75.tar.gz -R "$REPO" --clobber
