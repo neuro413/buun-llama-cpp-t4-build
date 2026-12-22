@@ -18,6 +18,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
+      - name: Checkout workflow repo (for sm_75 patch)
+        uses: actions/checkout@v4
+
       - name: Free disk space on runner
         run: |
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL || true
@@ -46,6 +49,8 @@ jobs:
           cd src
           echo "UPSTREAM_SHA=$(git rev-parse --short HEAD)" >> "$GITHUB_ENV"
           git log -1 --oneline
+          cd ..
+          python3 patch_sm75.py src/ggml/src/ggml-cuda/dsv4-hc.cu
 
       - name: Configure and build llama-server & llama-bench (sm_75)
         run: |
@@ -101,11 +106,11 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="t4-sm75-${UPSTREAM_SHA}"
+          TAG="t4-sm75-${UPSTREAM_SHA}-sm75fix"
           REPO="${{ github.repository }}"
           gh release create "$TAG" buun-llama-cpp-colab-t4-sm75.tar.gz \
             -R "$REPO" \
-            --title "buun-llama-cpp Colab T4 sm_75 (${UPSTREAM_SHA})" \
-            --notes "Prebuilt spiritbuun/buun-llama-cpp (${UPSTREAM_SHA}) for Google Colab T4 (sm_75, Ubuntu 24.04, CUDA 12.8 bundled)." \
+            --title "buun-llama-cpp Colab T4 sm_75 (${UPSTREAM_SHA} + sm_75 hc_mix fix)" \
+            --notes "Prebuilt spiritbuun/buun-llama-cpp (${UPSTREAM_SHA}) for Google Colab T4 (sm_75, Ubuntu 24.04, CUDA 12.8 bundled) with Turing sm_75 hc_mix nt>8 fix." \
             --latest \
             || gh release upload "$TAG" buun-llama-cpp-colab-t4-sm75.tar.gz -R "$REPO" --clobber
