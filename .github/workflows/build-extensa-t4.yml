@@ -1,0 +1,85 @@
+name: Build extensa for Colab T4 (sm_75)
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "extensa git ref (branch/tag/commit)"
+        required: false
+        default: "main"
+
+permissions:
+  contents: write
+
+jobs:
+  build-extensa-t4-sm75:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Free disk space on runner
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL || true
+          df -h
+
+      - name: Install CUDA 12.8 toolkit and build deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ninja-build liburing-dev libpcre2-dev patchelf wget gnupg
+          wget -q https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2404/x86_64/cuda-keyring_1.1-1_all.deb
+          sudo dpkg -i cuda-keyring_1.1-1_all.deb
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cuda-nvcc-12-8 cuda-cudart-dev-12-8 libcublas-dev-12-8 cuda-cccl-12-8
+          echo "/usr/local/cuda-12.8/bin" >> "$GITHUB_PATH"
+          echo "CUDA_HOME=/usr/local/cuda-12.8" >> "$GITHUB_ENV"
+          echo "CUDA_PATH=/usr/local/cuda-12.8" >> "$GITHUB_ENV"
+          /usr/local/cuda-12.8/bin/nvcc --version
+
+      - name: Clone and build extensa (sm_75, qwen4_moe)
+        run: |
+          REF="${{ github.event.inputs.ref || 'main' }}"
+          git clone --depth 1 --branch "$REF" https://github.com/dialectmaterial/extensa.git extensa-src
+          cd extensa-src
+          echo "EXTENSA_SHA=$(git rev-parse --short HEAD)" >> "$GITHUB_ENV"
+          git log -1 --oneline
+          python3 configure.py --models=qwen4_moe --cuda-arch=75 --cuda-path=/usr/local/cuda-12.8 --portable --cxx=g++
+          ninja
+          ./build/extensa --version
+          ./build/extensa --help
+          ./build/extensa-test --cpu-only
+
+      - name: Package self-contained bundle with CUDA 12.8 + liburing + pcre2
+        run: |
+          mkdir -p dist/extensa-t4
+          install -m 755 extensa-src/build/extensa dist/extensa-t4/extensa
+          install -m 644 extensa-src/LICENSE dist/extensa-t4/LICENSE
+          cp -a /usr/local/cuda-12.8/lib64/libcudart.so.12* dist/extensa-t4/
+          cp -a /usr/local/cuda-12.8/lib64/libcublas.so.12* dist/extensa-t4/
+          cp -a /usr/local/cuda-12.8/lib64/libcublasLt.so.12* dist/extensa-t4/
+          cp -a /usr/lib/x86_64-linux-gnu/liburing.so.2* dist/extensa-t4/ || true
+          cp -a /usr/lib/x86_64-linux-gnu/libpcre2-8.so.0* dist/extensa-t4/ || true
+          patchelf --set-rpath '$ORIGIN' dist/extensa-t4/extensa
+          echo "extensa_sha=${EXTENSA_SHA}" > dist/extensa-t4/BUILD_INFO.txt
+          echo "arch=sm_75 cuda=12.8 ubuntu=24.04" >> dist/extensa-t4/BUILD_INFO.txt
+          ldd dist/extensa-t4/extensa || true
+          tar -C dist -czf extensa-colab-t4-sm75.tar.gz extensa-t4
+          ls -lh extensa-colab-t4-sm75.tar.gz
+
+      - name: Upload workflow artifact (backup)
+        uses: actions/upload-artifact@v4
+        with:
+          name: extensa-colab-t4-sm75
+          path: extensa-colab-t4-sm75.tar.gz
+          retention-days: 30
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="extensa-t4-sm75"
+          REPO="${{ github.repository }}"
+          gh release create "$TAG" extensa-colab-t4-sm75.tar.gz \
+            -R "$REPO" \
+            --title "extensa Colab T4 sm_75 (${EXTENSA_SHA})" \
+            --notes "Prebuilt dialectmaterial/extensa (${EXTENSA_SHA}) for Google Colab T4 (sm_75, Ubuntu 24.04, CUDA 12.8 + liburing + pcre2 bundled)." \
+            --latest=false \
+            || gh release upload "$TAG" extensa-colab-t4-sm75.tar.gz -R "$REPO" --clobber
