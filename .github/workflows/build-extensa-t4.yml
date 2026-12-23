@@ -34,10 +34,14 @@ jobs:
           echo "CUDA_PATH=/usr/local/cuda-12.8" >> "$GITHUB_ENV"
           /usr/local/cuda-12.8/bin/nvcc --version
 
+      - name: Checkout workflow repo (for Colab patches)
+        uses: actions/checkout@v4
+
       - name: Clone and build extensa (sm_75, qwen4_moe)
         run: |
           REF="${{ github.event.inputs.ref || 'main' }}"
           git clone --depth 1 --branch "$REF" https://github.com/dialectmaterial/extensa.git extensa-src
+          python3 patch_extensa_colab.py extensa-src/src/core/io_uring_store.cpp
           cd extensa-src
           echo "EXTENSA_SHA=$(git rev-parse --short HEAD)" >> "$GITHUB_ENV"
           git log -1 --oneline
