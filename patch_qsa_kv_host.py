@@ -63,10 +63,81 @@ def patch_hybrid(path: pathlib.Path) -> None:
     print(f"Successfully patched {path} for LLAMA_QSA_KV_HOST!")
 
 
+def patch_kv_cache_pinned(path: pathlib.Path) -> None:
+    text = path.read_text(encoding="utf-8")
+    if "LLAMA_QSA_KV_HOST_PINNED" in text:
+        print(f"{path}: already patched for pinned QSA host KV, skipping.")
+        return
+
+    old_buft = """        const char * dev_name = "CPU";
+
+        ggml_backend_buffer_type_t buft = ggml_backend_cpu_buffer_type();
+
+        if (offload) {
+            auto * dev = model.dev_layer(il);
+            buft = ggml_backend_dev_buffer_type(dev);
+
+            dev_name = ggml_backend_dev_name(dev);
+        }"""
+
+    new_buft = """        const char * dev_name = "CPU";
+
+        ggml_backend_buffer_type_t buft = ggml_backend_cpu_buffer_type();
+
+        if (offload) {
+            auto * dev = model.dev_layer(il);
+            buft = ggml_backend_dev_buffer_type(dev);
+
+            dev_name = ggml_backend_dev_name(dev);
+        } else if (model.arch == LLM_ARCH_QWEN4EXP) {
+            static const bool qsa_kv_host = [] {
+                const char * e = std::getenv("LLAMA_QSA_KV_HOST");
+                return e != nullptr && std::atoi(e) != 0;
+            }();
+            static const bool qsa_kv_host_pinned = [] {
+                const char * e = std::getenv("LLAMA_QSA_KV_HOST_PINNED");
+                return e == nullptr || std::atoi(e) != 0;
+            }();
+            if (qsa_kv_host && qsa_kv_host_pinned) {
+                auto * dev = model.dev_layer(il);
+                if (dev != nullptr) {
+                    auto * host_buft = ggml_backend_dev_host_buffer_type(dev);
+                    if (host_buft != nullptr && ggml_backend_buft_is_host(host_buft)) {
+                        buft = host_buft;
+                        dev_name = ggml_backend_buft_name(buft);
+                    }
+                }
+            }
+        }"""
+
+    assert old_buft in text, f"Could not find KV buft anchor in {path}"
+    text = text.replace(old_buft, new_buft, 1)
+    path.write_text(text, encoding="utf-8", newline="\n")
+    print(f"Successfully patched {path} for pinned CUDA_Host QSA KV!")
+
+
 def patch_qwen4exp(path: pathlib.Path) -> None:
     text = path.read_text(encoding="utf-8")
+
+    # 0. Wire build_cvec(res_hc, il) before l_last callback so --decensor and --cvec-mode project
+    #    actually apply orthogonal refusal projection during Qwen4 inference (matches deepseek4.cpp).
+    if "build_cvec(res_hc, il)" not in text:
+        old_cvec = """        res_hc = build_hc_combine(res_hc, cur, inject, il);
+
+        // "l_last" is the layer output name that build_cvec and imatrix look for
+        cb(res_hc, "l_last", il);"""
+        new_cvec = """        res_hc = build_hc_combine(res_hc, cur, inject, il);
+        res_hc = build_cvec(res_hc, il);
+
+        // "l_last" is the layer output name that build_cvec and imatrix look for
+        cb(res_hc, "l_last", il);"""
+        assert old_cvec in text, f"Could not find build_cvec anchor in {path}"
+        text = text.replace(old_cvec, new_cvec, 1)
+        print(f"Successfully patched {path} to wire build_cvec(res_hc, il) for --decensor!")
+
     if "LLAMA_QSA_KV_HOST" in text:
-        print(f"{path}: already patched, skipping.")
+        path.write_text(text, encoding="utf-8", newline="\n")
+        print(f"{path}: LLAMA_QSA_KV_HOST already patched, skipping.")
         return
 
     # 1. In build_attn_qsa: check LLAMA_QSA_KV_HOST, expand selection before cpy_k/cpy_v when gathering from host,
@@ -199,6 +270,7 @@ def main() -> None:
         sys.exit(1)
     root = pathlib.Path(sys.argv[1])
     patch_hybrid(root / "src" / "llama-memory-hybrid.cpp")
+    patch_kv_cache_pinned(root / "src" / "llama-kv-cache.cpp")
     patch_qwen4exp(root / "src" / "models" / "qwen4exp.cpp")
 
 

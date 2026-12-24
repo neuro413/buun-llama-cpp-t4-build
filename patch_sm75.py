@@ -53,6 +53,10 @@ new = """#define DSV4_HC_MIX_CASE(N) case N: dsv4_hc_mix_launch<N>(stream, x_chu
     }
 #undef DSV4_HC_MIX_CASE"""
 
+if "while (remaining > 8)" in txt or "for (int off = 0; off < nt; off += 8)" in txt:
+    print("dsv4-hc.cu already handles nt > 8 (fixed upstream), skipping patch.")
+    sys.exit(0)
+
 assert old in txt, "Target block not found in dsv4-hc.cu!"
 txt = txt.replace(old, new, 1)
 open(path, "w", encoding="utf-8").write(txt)
