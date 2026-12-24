@@ -264,6 +264,27 @@ def patch_qwen4exp(path: pathlib.Path) -> None:
     print(f"Successfully patched {path} for LLAMA_QSA_KV_HOST raw-byte gather!")
 
 
+def patch_fattn_bounded_turing(path: pathlib.Path) -> None:
+    text = path.read_text(encoding="utf-8")
+    old = """    // Ampere only (the measured target; Ada and newer and every AMD device keep the unbounded route)
+    const int cc = ggml_cuda_info().devices[device].cc;
+    if (!GGML_CUDA_CC_IS_NVIDIA(cc) || cc < GGML_CUDA_CC_AMPERE || cc >= GGML_CUDA_CC_ADA_LOVELACE) {
+        return p;
+    }"""
+    new = """    // Turing+ through Ampere (enables GGML_CUDA_PREFILL_KV_MIB bounded D=256 FP16 prefill on Tesla T4 sm_75)
+    const int cc = ggml_cuda_info().devices[device].cc;
+    if (!GGML_CUDA_CC_IS_NVIDIA(cc) || cc < GGML_CUDA_CC_TURING || cc >= GGML_CUDA_CC_ADA_LOVELACE) {
+        return p;
+    }"""
+    if "cc < GGML_CUDA_CC_TURING || cc >= GGML_CUDA_CC_ADA_LOVELACE" in text:
+        print(f"{path}: already patched for Turing bounded prefill, skipping.")
+        return
+    assert old in text, f"Could not find bounded prefill cc guard in {path}"
+    text = text.replace(old, new, 1)
+    path.write_text(text, encoding="utf-8", newline="\n")
+    print(f"Successfully patched {path} to enable bounded FP16 prefill on Turing (sm_75)!")
+
+
 def main() -> None:
     if len(sys.argv) != 2:
         print("Usage: patch_qsa_kv_host.py <buun-llama-cpp-root>")
@@ -272,6 +293,7 @@ def main() -> None:
     patch_hybrid(root / "src" / "llama-memory-hybrid.cpp")
     patch_kv_cache_pinned(root / "src" / "llama-kv-cache.cpp")
     patch_qwen4exp(root / "src" / "models" / "qwen4exp.cpp")
+    patch_fattn_bounded_turing(root / "ggml" / "src" / "ggml-cuda" / "fattn.cu")
 
 
 if __name__ == "__main__":
